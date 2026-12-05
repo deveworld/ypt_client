@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
@@ -7,12 +9,14 @@ import 'package:http/http.dart' as http;
 /// providerId = 접두사(k/n/g/a) + 공급자 사용자ID. (RE: spec/SOCIAL_LOGIN.md)
 class SocialCredential {
   final String accessToken;
+  final String? idToken;
   final String providerId;
   final String loginProvider; // 'Kakao' | 'Naver' | 'Google'
   final String email; // 미동의 시 ''
 
   const SocialCredential({
     required this.accessToken,
+    this.idToken,
     required this.providerId,
     required this.loginProvider,
     this.email = '',
@@ -46,6 +50,8 @@ class SocialProvider {
   final bool tokenSendsRedirectUri; // 토큰 교환에 redirect_uri 포함 여부
   final bool tokenUsesGet; // 토큰 교환 메서드 (true=GET 쿼리, false=POST 폼)
   final Map<String, String> tokenExtraParams; // 토큰 교환 추가 파라미터
+  final bool implicitFlow;
+  final String? redirectPrefix;
 
   const SocialProvider({
     required this.name,
@@ -61,6 +67,8 @@ class SocialProvider {
     this.tokenSendsRedirectUri = true,
     this.tokenUsesGet = false,
     this.tokenExtraParams = const {},
+    this.implicitFlow = false,
+    this.redirectPrefix,
   });
 
   /// 카카오. keyHash는 안드로이드 SDK 전용이라 REST 흐름엔 불필요.
@@ -103,7 +111,30 @@ class SocialProvider {
     },
   );
 
+  static const google = SocialProvider(
+    name: 'Google',
+    idPrefix: 'g',
+    clientId:
+        '817104413429-3m0gmfk1vedr2prb0rktubcujia098lc.apps.googleusercontent.com',
+    redirectUri: 'https://yeolpumta-ko.firebaseapp.com/__/auth/handler',
+    redirectScheme: 'google-oauth-unused',
+    authorizeBase: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenBase: '',
+    meUrl: 'https://openidconnect.googleapis.com/v1/userinfo',
+    extraAuthParams: {
+      'scope': 'openid email profile',
+      'prompt': 'select_account',
+    },
+    implicitFlow: true,
+    redirectPrefix: 'https://yeolpumta-ko.firebaseapp.com/__/auth/handler',
+  );
+
   static const all = [kakao, naver];
+
+  static List<SocialProvider> get loginOptions => [
+        ...all,
+        if (!kIsWeb && Platform.isLinux) google,
+      ];
 }
 
 /// 시스템 브라우저 + OS 딥링크로 공급자 OAuth(Authorization Code)를 수행.
@@ -121,6 +152,7 @@ class SocialAuth {
 
   Future<SocialCredential> authenticate() async {
     final state = _randomState();
+    if (provider.implicitFlow) return _authenticateImplicit(state);
     final code = await _obtainCode(state);
     final token = await _exchangeToken(code, state);
     final me = await _fetchMe(token);
@@ -134,15 +166,56 @@ class SocialAuth {
 
   String _authorizeUrl(String state) {
     final p = {
-      'response_type': 'code',
+      'response_type': provider.implicitFlow ? 'token id_token' : 'code',
       'client_id': provider.clientId,
       'redirect_uri': provider.redirectUri,
       'state': state,
+      if (provider.implicitFlow) 'nonce': state,
       ...provider.extraAuthParams,
     };
     return Uri.parse(provider.authorizeBase)
         .replace(queryParameters: p)
         .toString();
+  }
+
+  Future<SocialCredential> _authenticateImplicit(String state) async {
+    final String? redirect = await _channel.invokeMethod<String>('open', {
+      'url': _authorizeUrl(state),
+      'scheme': provider.redirectScheme,
+      if (provider.redirectPrefix != null) 'prefix': provider.redirectPrefix,
+    });
+    if (redirect == null) throw const SocialAuthCancelled();
+
+    final uri = Uri.parse(redirect);
+    final params = Uri.splitQueryString(uri.fragment);
+    final queryParams = uri.queryParameters;
+    final error =
+        params['error'] ?? queryParams['error'] ?? queryParams['error_description'];
+    if (error != null) {
+      throw SocialAuthException(
+          '${provider.name} authorization failed: $error');
+    }
+    if (params['state'] != state) {
+      throw SocialAuthException('${provider.name} authorization state mismatch');
+    }
+    final accessToken = params['access_token'];
+    final idToken = params['id_token'];
+    if (accessToken == null ||
+        accessToken.isEmpty ||
+        idToken == null ||
+        idToken.isEmpty) {
+      throw SocialAuthException(
+          '${provider.name} authorization did not return required tokens');
+    }
+
+    final me = await _fetchMe(accessToken);
+    return SocialCredential(
+      accessToken: accessToken,
+      idToken: idToken,
+      providerId: '${provider.idPrefix}${me.id}',
+      loginProvider: provider.name,
+      email: me.email,
+    );
   }
 
   /// 네이티브 WebKit 창을 열어 authorize를 띄우고, 우리 커스텀 스킴으로
@@ -221,6 +294,11 @@ class SocialAuth {
   _ProviderUser _parseMe(dynamic j) {
     if (j is! Map) throw SocialAuthException('${provider.name} profile malformed');
     switch (provider.name) {
+      case 'Google':
+        return _ProviderUser(
+          id: j['sub']?.toString() ?? '',
+          email: j['email']?.toString() ?? '',
+        );
       case 'Naver':
         final res = j['response']; // {response:{id,email,...}}
         if (res is Map) {

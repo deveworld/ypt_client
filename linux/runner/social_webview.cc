@@ -9,6 +9,7 @@ typedef struct {
   FlMethodCall* call;   // 응답해야 할 보류 중인 open() 호출
   GtkWidget* window;
   char* scheme;         // 가로챌 리다이렉트 prefix (예: "kakaoda929...:")
+  char* prefix;         // 선택적인 전체 URI prefix
   gboolean responded;
 } OAuthSession;
 
@@ -52,7 +53,8 @@ static gboolean on_decide_policy(WebKitWebView* web_view,
       // (2) 안드로이드 intent URL:  "intent://...;scheme=<scheme>;..."  (예: 네이버)
       char* needle = g_strconcat("scheme=", s->scheme, nullptr);
       if (g_str_has_prefix(uri, direct) ||
-          (g_str_has_prefix(uri, "intent:") && strstr(uri, needle) != nullptr)) {
+          (g_str_has_prefix(uri, "intent:") && strstr(uri, needle) != nullptr) ||
+          (s->prefix != nullptr && g_str_has_prefix(uri, s->prefix))) {
         matched = TRUE;
       }
       g_free(direct);
@@ -76,6 +78,7 @@ static void on_window_destroy(GtkWidget* widget, gpointer user_data) {
   session_respond(s, nullptr);
   g_object_unref(s->call);
   g_free(s->scheme);
+  g_free(s->prefix);
   g_free(s);
 }
 
@@ -83,15 +86,20 @@ static void handle_open(FlMethodCall* method_call) {
   FlValue* args = fl_method_call_get_args(method_call);
   const char* url = nullptr;
   const char* scheme = nullptr;
+  const char* prefix = nullptr;
   if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
     FlValue* v_url = fl_value_lookup_string(args, "url");
     FlValue* v_scheme = fl_value_lookup_string(args, "scheme");
+    FlValue* v_prefix = fl_value_lookup_string(args, "prefix");
     if (v_url != nullptr && fl_value_get_type(v_url) == FL_VALUE_TYPE_STRING) {
       url = fl_value_get_string(v_url);
     }
     if (v_scheme != nullptr &&
         fl_value_get_type(v_scheme) == FL_VALUE_TYPE_STRING) {
       scheme = fl_value_get_string(v_scheme);
+    }
+    if (v_prefix != nullptr && fl_value_get_type(v_prefix) == FL_VALUE_TYPE_STRING) {
+      prefix = fl_value_get_string(v_prefix);
     }
   }
   if (url == nullptr || scheme == nullptr) {
@@ -104,6 +112,7 @@ static void handle_open(FlMethodCall* method_call) {
   OAuthSession* s = g_new0(OAuthSession, 1);
   s->call = FL_METHOD_CALL(g_object_ref(method_call));
   s->scheme = g_strdup(scheme);
+  s->prefix = g_strdup(prefix);
   s->responded = FALSE;
 
   GtkWidget* window = gtk_window_new(GTK_WINDOW_TOPLEVEL);

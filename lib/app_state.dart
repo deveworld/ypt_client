@@ -6,9 +6,14 @@ import 'models.dart';
 import 'social_auth.dart';
 
 class AppState extends ChangeNotifier {
-  AppState({YptApi? api}) : api = api ?? YptApi();
+  AppState({
+    YptApi? api,
+    SocialAuth Function(SocialProvider)? socialAuthFactory,
+  })  : api = api ?? YptApi(),
+        _socialAuthFactory = socialAuthFactory ?? SocialAuth.new;
 
   final YptApi api;
+  final SocialAuth Function(SocialProvider) _socialAuthFactory;
   UserData? user;
   bool loading = false;
   String? errorText;
@@ -182,16 +187,40 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// 소셜 로그인 (Kakao/Naver): 시스템 브라우저 OAuth → YPT 교환 → jwt 저장.
+  /// 소셜 로그인: 시스템 브라우저 OAuth → YPT 교환 → jwt 저장.
   /// 반환: true=성공, false=실패/취소.
   Future<bool> socialLogin(SocialProvider provider) async {
     loading = true;
     errorText = null;
     notifyListeners();
-    final auth = SocialAuth(provider);
+    final auth = _socialAuthFactory(provider);
     try {
       final cred = await auth.authenticate();
-      final res = await api.socialSignIn(cred);
+      var res = await api.socialSignIn(cred);
+      if (provider.name == 'Google') {
+        if (res case SignInError(:final code)) {
+          debugPrint(
+              'Google sign-in tried access_token; server error code: $code');
+          if (cred.idToken != null) {
+            res = await api.socialSignIn(SocialCredential(
+              accessToken: cred.idToken!,
+              idToken: cred.idToken,
+              providerId: cred.providerId,
+              loginProvider: cred.loginProvider,
+              email: cred.email,
+            ));
+            if (res case SignInError(:final code)) {
+              debugPrint(
+                  'Google sign-in tried id_token; server error code: $code');
+            } else {
+              debugPrint('Google sign-in tried id_token; server result: success');
+            }
+          }
+        } else {
+          debugPrint(
+              'Google sign-in tried access_token; server result: success');
+        }
+      }
       switch (res) {
         case SignInOk(:final data):
           user = data;
