@@ -6,7 +6,9 @@ import 'models.dart';
 import 'social_auth.dart';
 
 class AppState extends ChangeNotifier {
-  final YptApi api = YptApi();
+  AppState({YptApi? api}) : api = api ?? YptApi();
+
+  final YptApi api;
   UserData? user;
   bool loading = false;
   String? errorText;
@@ -219,7 +221,18 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    await stopTimer(silent: true);
+    // 로컬만 지우면 서버에 진행 중인 공부 세션이 남으므로, jwt를 지우기 전에 정지한다.
+    String? stopError;
+    final started = _startedAtMs;
+    if (activeSubject != null && started != null) {
+      try {
+        await api.studyStop(started);
+      } catch (e) {
+        stopError = 'Logged out, but the running timer could not be stopped '
+            'on the server: ${_readableError(e)}';
+      }
+    }
+    _clearTimer();
     final sp = await SharedPreferences.getInstance();
     await sp.remove('jwt');
     api.jwt = null;
@@ -230,10 +243,10 @@ class AppState extends ChangeNotifier {
     ranks = [];
     groups = [];
     joinedGroups = [];
-    errorText = null;
     timerErrorText = null;
     statsErrorText = null;
     groupsErrorText = null;
+    errorText = stopError;
     notifyListeners();
   }
 
@@ -257,8 +270,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> stopTimer({bool silent = false}) async {
-    if (timerLoading && !silent) return;
+  Future<void> stopTimer() async {
+    if (timerLoading) return;
     final previousSubject = activeSubject;
     final started = _startedAtMs;
     if (previousSubject == null || started == null) {
@@ -266,10 +279,6 @@ class AppState extends ChangeNotifier {
       return;
     }
     _clearTimer();
-    if (silent) {
-      notifyListeners();
-      return;
-    }
     timerLoading = true;
     timerErrorText = null;
     notifyListeners(); // 멈추는 즉시 UI 갱신 (네트워크 기다리지 않음)
