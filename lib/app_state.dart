@@ -6,7 +6,14 @@ import 'models.dart';
 import 'social_auth.dart';
 
 class AppState extends ChangeNotifier {
-  final YptApi api = YptApi();
+  AppState({
+    YptApi? api,
+    SocialAuth Function(SocialProvider)? socialAuthFactory,
+  })  : api = api ?? YptApi(),
+        _socialAuthFactory = socialAuthFactory ?? SocialAuth.new;
+
+  final YptApi api;
+  final SocialAuth Function(SocialProvider) _socialAuthFactory;
   UserData? user;
   bool loading = false;
   String? errorText;
@@ -180,16 +187,40 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// 소셜 로그인 (Kakao/Naver): 시스템 브라우저 OAuth → YPT 교환 → jwt 저장.
+  /// 소셜 로그인: 시스템 브라우저 OAuth → YPT 교환 → jwt 저장.
   /// 반환: true=성공, false=실패/취소.
   Future<bool> socialLogin(SocialProvider provider) async {
     loading = true;
     errorText = null;
     notifyListeners();
-    final auth = SocialAuth(provider);
+    final auth = _socialAuthFactory(provider);
     try {
       final cred = await auth.authenticate();
-      final res = await api.socialSignIn(cred);
+      var res = await api.socialSignIn(cred);
+      if (provider.name == 'Google') {
+        if (res case SignInError(:final code)) {
+          debugPrint(
+              'Google sign-in tried access_token; server error code: $code');
+          if (cred.idToken != null) {
+            res = await api.socialSignIn(SocialCredential(
+              accessToken: cred.idToken!,
+              idToken: cred.idToken,
+              providerId: cred.providerId,
+              loginProvider: cred.loginProvider,
+              email: cred.email,
+            ));
+            if (res case SignInError(:final code)) {
+              debugPrint(
+                  'Google sign-in tried id_token; server error code: $code');
+            } else {
+              debugPrint('Google sign-in tried id_token; server result: success');
+            }
+          }
+        } else {
+          debugPrint(
+              'Google sign-in tried access_token; server result: success');
+        }
+      }
       switch (res) {
         case SignInOk(:final data):
           user = data;
@@ -219,7 +250,18 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    await stopTimer(silent: true);
+    // 로컬만 지우면 서버에 진행 중인 공부 세션이 남으므로, jwt를 지우기 전에 정지한다.
+    String? stopError;
+    final started = _startedAtMs;
+    if (activeSubject != null && started != null) {
+      try {
+        await api.studyStop(started);
+      } catch (e) {
+        stopError = 'Logged out, but the running timer could not be stopped '
+            'on the server: ${_readableError(e)}';
+      }
+    }
+    _clearTimer();
     final sp = await SharedPreferences.getInstance();
     await sp.remove('jwt');
     api.jwt = null;
@@ -230,10 +272,10 @@ class AppState extends ChangeNotifier {
     ranks = [];
     groups = [];
     joinedGroups = [];
-    errorText = null;
     timerErrorText = null;
     statsErrorText = null;
     groupsErrorText = null;
+    errorText = stopError;
     notifyListeners();
   }
 
@@ -257,8 +299,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> stopTimer({bool silent = false}) async {
-    if (timerLoading && !silent) return;
+  Future<void> stopTimer() async {
+    if (timerLoading) return;
     final previousSubject = activeSubject;
     final started = _startedAtMs;
     if (previousSubject == null || started == null) {
@@ -266,10 +308,6 @@ class AppState extends ChangeNotifier {
       return;
     }
     _clearTimer();
-    if (silent) {
-      notifyListeners();
-      return;
-    }
     timerLoading = true;
     timerErrorText = null;
     notifyListeners(); // 멈추는 즉시 UI 갱신 (네트워크 기다리지 않음)

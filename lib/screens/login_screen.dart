@@ -25,6 +25,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final st = context.watch<AppState>();
+    final providers = SocialProvider.loginOptions;
     return Scaffold(
       body: Center(
         child: SingleChildScrollView(
@@ -126,30 +127,16 @@ class _LoginScreenState extends State<LoginScreen> {
                   Expanded(child: Divider(color: Colors.grey[800])),
                 ]),
                 const SizedBox(height: 16),
-                // 소셜 로그인 (실제 앱과 동일한 공급자/엔드포인트)
-                _SocialButton(
-                  label: 'Continue with Kakao',
-                  bg: const Color(0xFFFEE500),
-                  fg: const Color(0xFF191600),
-                  icon: Icons.chat_bubble,
-                  enabled: !kIsWeb && !st.loading,
-                  onTap: () => st.socialLogin(SocialProvider.kakao),
-                ),
-                const SizedBox(height: 10),
-                _SocialButton(
-                  label: 'Continue with Naver',
-                  bg: const Color(0xFF03C75A),
-                  fg: Colors.white,
-                  icon: Icons.navigation,
-                  enabled: !kIsWeb && !st.loading,
-                  onTap: () => st.socialLogin(SocialProvider.naver),
-                ),
+                for (var i = 0; i < providers.length; i++) ...[
+                  _socialButton(providers[i], st),
+                  if (i < providers.length - 1) const SizedBox(height: 10),
+                ],
                 const SizedBox(height: 16),
                 Center(
                   child: Text(
                       kIsWeb
                           ? 'Social login (Kakao/Naver) is available in the desktop app only'
-                          : 'Email or Kakao/Naver — your real YPT account',
+                          : 'Email or supported social login — your real YPT account',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.grey[600], fontSize: 12)),
                 ),
@@ -158,6 +145,34 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _socialButton(SocialProvider provider, AppState st) {
+    final (bg, fg, icon) = switch (provider.name) {
+      'Kakao' => (
+          const Color(0xFFFEE500),
+          const Color(0xFF191600),
+          Icons.chat_bubble,
+        ),
+      'Naver' => (
+          const Color(0xFF03C75A),
+          Colors.white,
+          Icons.navigation,
+        ),
+      _ => (
+          const Color(0xFFF1F3F4),
+          const Color(0xFF202124),
+          Icons.account_circle,
+        ),
+    };
+    return _SocialButton(
+      label: 'Continue with ${provider.name}',
+      bg: bg,
+      fg: fg,
+      icon: icon,
+      enabled: !kIsWeb && !st.loading,
+      onTap: () => st.socialLogin(provider),
     );
   }
 
